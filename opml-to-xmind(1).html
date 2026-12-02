@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoMind – Chuyển OPML sang XMind</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+  :root { --ink:#1b2530; --muted:#5d6b7a; --line:#d5dde5; --bg:#f4f6f8; --card:#fff; --accent:#2CB5E8; --accent-d:#1789b5; --err:#c0392b; --ok:#1e8a52; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 28px 20px 40px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 20px; color: var(--muted); }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:14px; }
+  label { font-weight:600; }
+  input[type=text] { flex:1; min-width:180px; padding:9px 12px; font:inherit; border:1px solid var(--line); border-radius:6px; }
+  textarea { width:100%; min-height:340px; padding:12px; font:14px/1.45 Consolas, "Courier New", monospace; border:1px solid var(--line); border-radius:6px; resize:vertical; }
+  input:focus-visible, textarea:focus-visible, button:focus-visible { outline:3px solid #2CB5E866; outline-offset:1px; }
+  button { font:inherit; font-weight:600; cursor:pointer; border-radius:6px; padding:10px 18px; border:1px solid var(--line); background:#fff; color:var(--ink); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-size:17px; padding:12px 28px; }
+  button.primary:hover { background:var(--accent-d); border-color:var(--accent-d); }
+  .actions { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:14px; }
+  #msg { margin:0; font-weight:600; }
+  #msg.err { color:var(--err); white-space:pre-wrap; } #msg.ok { color:var(--ok); }
+  input[type=file] { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>AutoMind</h1>
+  <p class="sub">Dán mã OPML, nhận file .xmind. Mọi thứ chạy ngay trong trình duyệt, nội dung không bị gửi đi đâu.</p>
+  <section class="panel">
+    <div class="row">
+      <label for="fname">Tên file lưu:</label>
+      <input type="text" id="fname" value="Sodo_BaiHoc.xmind">
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <label for="opml">Mã OPML:</label>
+      <button type="button" id="pick">Mở file .opml</button>
+      <input type="file" id="file" accept=".opml,.xml,text/xml,text/plain">
+    </div>
+    <textarea id="opml" spellcheck="false" placeholder="Dán toàn bộ mã OPML vào đây (Ctrl + V)"></textarea>
+    <div class="actions">
+      <button type="button" class="primary" id="go">Tạo file XMind</button>
+      <p id="msg" role="status"></p>
+    </div>
+  </section>
+</main>
+
+<script>
+const createId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+const strLen = s => [...s].length;
+const sha256 = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
+const kids = n => Array.from(n.children).filter(c => c.tagName === 'outline');
+
+async function generateXmind(opmlString) {
+  const cleaned = opmlString.replace(/\s*\[(cite|source)[^\]]*\]/gi, '');
+  const doc = new DOMParser().parseFromString(cleaned, 'application/xml');
+  const perr = doc.querySelector('parsererror');
+  if (perr) throw new Error('Lỗi cú pháp OPML (XML không hợp lệ):\n' + perr.textContent.trim().slice(0, 400));
+  const body = doc.querySelector('body');
+  if (!body) throw new Error('Lỗi: Không tìm thấy thẻ <body> trong đoạn OPML.');
+  const rootOutline = kids(body)[0];
+  if (!rootOutline) throw new Error('Lỗi: OPML không chứa outline nào.');
+
+  const levelCounters = {};
+
+  function buildTopic(node, level, inheritedWidth, bonusForMyChildren) {
+    const topic = { id: createId(), class: 'topic', title: node.getAttribute('text') || '' };
+    const children = kids(node);
+    if (level >= 1 && inheritedWidth != null) topic.customWidth = inheritedWidth;
+
+    let props = {};
+    if (level === 0) {
+      props = { 'fo:font-size': '30pt', 'fo:font-weight': 'bold', 'fo:color': '#000000', 'svg:fill': '#FFFFFF',
+        'border-line-color': '#2CB5E8', 'border-line-width': '2pt', 'shape-class': 'org.xmind.topicShape.roundedRect' };
+    } else if (level === 1) {
+      props = { 'fo:font-size': '24pt', 'fo:font-weight': 'bold', 'fo:color': '#000000', 'svg:fill': 'inherited',
+        'fill-pattern': 'solid', 'border-line-width': '0pt', 'shape-class': 'org.xmind.topicShape.roundedRect' };
+    } else {
+      props = { 'fo:font-size': '20pt', 'fo:font-weight': 'normal', 'shape-class': 'org.xmind.topicShape.roundedRect',
+        'border-line-width': '2pt', 'border-line-pattern': 'solid', 'border-line-color': 'inherited', 'fill-pattern': 'none' };
+    }
+    topic.style = { properties: props };
+
+    if (children.length) {
+      const rawLengths = children.map(c => strLen(c.getAttribute('text') || ''));
+      const fitWidths = rawLengths.map(l => Math.max(Math.min(l * 11 + 30, 300), 80)).sort((a, b) => a - b);
+
+      const groups = [];
+      let cur = [fitWidths[0]];
+      for (const w of fitWidths.slice(1)) {
+        if (w - cur[0] < 50) cur.push(w);
+        else { groups.push(cur); cur = [w]; }
+      }
+      groups.push(cur);
+      const largest = groups.reduce((best, g) => (g.length > best.length ? g : best), groups[0]);
+      let baseWidth = Math.max(...largest);
+
+      const maxTextPx = Math.max(...rawLengths) * 11;
+      const availablePx = baseWidth - 30;
+      if (availablePx > 0 && maxTextPx > 2 * availablePx) baseWidth = Math.trunc(maxTextPx / 2 + 30);
+
+      levelCounters[level] = (levelCounters[level] || 0) + 1;
+      const nextWidth = levelCounters[level] % 2 !== 0
+        ? baseWidth + bonusForMyChildren
+        : baseWidth + 45 + bonusForMyChildren;
+
+      const childBonuses = new Array(children.length).fill(0);
+      if (children.length > 1) {
+        const maxGrand = children.map(c => {
+          const gcs = kids(c);
+          return gcs.length ? Math.max(...gcs.map(g => strLen(g.getAttribute('text') || ''))) : 0;
+        });
+        const globalMax = Math.max(...maxGrand);
+        if (globalMax > 0) {
+          const maxCount = maxGrand.filter(l => l === globalMax).length;
+          if (maxCount < children.length) maxGrand.forEach((l, i) => { if (l === globalMax) childBonuses[i] = 50; });
+        }
+      }
+      topic.children = { attached: children.map((c, i) => buildTopic(c, level + 1, nextWidth, childBonuses[i])) };
+    }
+    return topic;
+  }
+
+  const rootTopic = buildTopic(rootOutline, 0, null, 0);
+  rootTopic.structureClass = 'org.xmind.ui.map.clockwise';
+
+  const theme = {
+    map: { id: createId(), properties: { 'multi-line-colors': '#FF6B6B #FF9F69 #97D3B6 #88E2D7 #6FD0F9 #E18BEE', 'line-tapered': 'none' } },
+    mainTopic: { id: createId(), properties: { 'line-class': 'org.xmind.branchConnection.curve' } },
+    subTopic: { id: createId(), properties: { 'line-class': 'org.xmind.branchConnection.roundedElbow' } }
+  };
+
+  const enc = new TextEncoder();
+  const contentBytes = enc.encode(JSON.stringify([{ id: createId(), class: 'sheet', title: 'Map', rootTopic, theme }]));
+  const metadataBytes = enc.encode(JSON.stringify({ dataStructureVersion: '3', creator: { name: 'AutoMind', version: '1.0' }, layoutEngineVersion: '5' }));
+  const manifestBytes = enc.encode(JSON.stringify({ 'file-entries': {
+    'content.json': { size: contentBytes.length, hash: await sha256(contentBytes) },
+    'metadata.json': { size: metadataBytes.length, hash: await sha256(metadataBytes) }
+  } }));
+
+  const zip = new JSZip();
+  zip.file('content.json', contentBytes);
+  zip.file('metadata.json', metadataBytes);
+  zip.file('manifest.json', manifestBytes);
+  return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/octet-stream' });
+}
+
+const $ = id => document.getElementById(id);
+const msg = (text, cls = '') => { $('msg').textContent = text; $('msg').className = cls; };
+
+$('go').addEventListener('click', async () => {
+  let name = $('fname').value.trim();
+  if (!name) return msg('Vui lòng nhập tên file!', 'err');
+  if (!name.toLowerCase().endsWith('.xmind')) name += '.xmind';
+  const src = $('opml').value.trim();
+  if (!src) return msg('Vui lòng dán nội dung OPML vào ô trống!', 'err');
+  try {
+    const blob = await generateXmind(src);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    msg('Đã tạo ' + name + ' và bắt đầu tải xuống.', 'ok');
+  } catch (e) { msg(e.message, 'err'); }
+});
+
+$('pick').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  $('opml').value = await f.text();
+  $('fname').value = f.name.replace(/\.[^.]+$/, '') + '.xmind';
+  msg('Đã nạp ' + f.name, 'ok');
+  e.target.value = '';
+});
+</script>
+</body>
+</html>
